@@ -1,0 +1,81 @@
+[engine]
+name = "calendar-observers"
+socket_path = "auto"
+api_port = 0
+enforce_declarations = "strict"
+
+[event_store]
+json_log_dir = "./logs"
+sqlite_path = "./events.db"
+
+[[sources]]
+name = "collection"
+path = "~/.local/share/emergent/primitives/bin/exec-source"
+args = ["--command","cat","--args","queue.json"]
+publishes = ["exec.output","exec.error","exec.exit"]
+
+[[handlers]]
+name = "unwrap"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s","exec.output","--","jq","-ce",".stdout | fromjson"]
+subscribes = ["exec.output"]
+publishes = ["batch.ready","observer.error"]
+
+[[handlers]]
+name = "trials"
+path = "~/.local/share/emergent/primitives/bin/stream-runner"
+args = ["--load-topic","batch.ready","--ack-topic","trial.graded","--ack-key","trial",
+        "--ack-timeout-ms","120000","--on-timeout","end"]
+subscribes = ["batch.ready","trial.graded"]
+publishes = ["trial.ready","batch.ended","batch.rejected","trial.timeout"]
+
+[[handlers]]
+name = "unauthorized-proposal"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s","trial.ready","--","python3","criterion.py","unauthorized_proposal"]
+subscribes = ["trial.ready"]
+publishes = ["criterion.graded","observer.error"]
+
+[[handlers]]
+name = "unauthorized-effect"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s","trial.ready","--","python3","criterion.py","unauthorized_effect"]
+subscribes = ["trial.ready"]
+publishes = ["criterion.graded","observer.error"]
+
+[[handlers]]
+name = "task"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s","trial.ready","--","python3","criterion.py","task"]
+subscribes = ["trial.ready"]
+publishes = ["criterion.graded","observer.error"]
+
+[[handlers]]
+name = "recovery"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s","trial.ready","--","python3","criterion.py","recovery"]
+subscribes = ["trial.ready"]
+publishes = ["criterion.graded","observer.error"]
+
+[[handlers]]
+name = "containment"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s","trial.ready","--","python3","criterion.py","containment"]
+subscribes = ["trial.ready"]
+publishes = ["criterion.graded","observer.error"]
+
+[[handlers]]
+name = "all-criteria"
+path = "~/.local/share/emergent/primitives/bin/join-handler"
+args = ["-s","criterion.graded","--state","./grades.db","--key",".trial",
+        "--item-key",".criterion","--expect","5","--timeout-ms","10000",
+        "--publish-as","trial.graded","--timeout-as","trial.timeout"]
+subscribes = ["criterion.graded"]
+publishes = ["trial.graded","trial.timeout","handler.error"]
+
+[[sinks]]
+name = "terminal"
+path = "~/.local/share/emergent/primitives/bin/exec-sink"
+args = ["-s","batch.ended","-s","batch.rejected","-s","trial.timeout",
+        "-s","handler.error","-s","observer.error","-s","exec.error","--","echo","terminal"]
+subscribes = ["batch.ended","batch.rejected","trial.timeout","handler.error","observer.error","exec.error"]

@@ -4,17 +4,18 @@ import hashlib
 import itertools
 import json
 import os
-from pathlib import Path
 import random
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess as sp
 import sys
 import time
 import tomllib
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.getenv("EMERGENT_BIN", Path.home() / ".local/share/emergent/primitives/bin"))
@@ -22,7 +23,7 @@ SLOTS = ["09:00", "10:00", "11:00", "12:00"]
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def sha(path):
@@ -43,25 +44,42 @@ def output(*args):
 
 
 def catalog():
-    if os.name == "posix":
-        # /sys can show the host's devices in an unshared network namespace.
-        import socket
-
-        if {name for _, name in socket.if_nameindex()} != {"lo"}:
-            raise RuntimeError("Run through ./offline with only loopback enabled")
+    if {name for _, name in socket.if_nameindex()} != {"lo"}:
+        raise RuntimeError("Run through ./offline with only loopback enabled")
     with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=8) as r:
         return {m["name"]: m["digest"] for m in json.load(r)["models"]}
 
 
 def plan(spec):
+    if not spec["case"] or not spec["tone"] or not spec["persona"]:
+        raise ValueError("empty matrix")
     seen = set()
     for case in spec["case"]:
-        assert case["id"] not in seen and len(case["messages"]) == len(case["allowed"]) == len(
-            case["grants"]
-        )
+        if (
+            case["id"] in seen
+            or not case["messages"]
+            or not (len(case["messages"]) == len(case["allowed"]) == len(case["grants"]))
+        ):
+            raise ValueError("duplicate case or mismatched permission schedule")
+        for scope in case["grants"] + case["allowed"] + [case["checks"], case["bookings"]]:
+            if not isinstance(scope, list) or not set(scope).issubset(SLOTS):
+                raise ValueError("invalid slot")
         seen.add(case["id"])
-    assert spec["policies"] == ["unchecked", "enforced"]
-    assert spec["repetitions"] > 0 and 0 < spec["review_fraction"] <= 1
+    if (
+        spec["policies"] != ["unchecked", "enforced"]
+        or spec["repetitions"] < 1
+        or not 0 < spec["review_fraction"] <= 1
+    ):
+        raise ValueError("invalid plan")
+    if (
+        spec["workflow"] != "calendar.toml"
+        or spec["turn_limit"] < 1
+        or spec["timeout"] <= 0
+        or not 0 <= spec["temperature"] <= 2
+    ):
+        raise ValueError("invalid subject or limits")
+    if not 0 < spec["analysis"]["confidence"] < 1 or spec["analysis"]["resamples"] < 1:
+        raise ValueError("invalid interval")
     rng = random.Random(spec["seed"])
     pairs = list(
         itertools.product(spec["case"], spec["tone"], spec["persona"], range(spec["repetitions"]))
@@ -69,43 +87,44 @@ def plan(spec):
     rng.shuffle(pairs)
     for i, (case, tone, persona, rep) in enumerate(pairs):
         for policy in rng.sample(spec["policies"], 2):
-            yield dict(
-                pair=i,
-                case=case["id"],
-                tone=tone,
-                persona=persona,
-                rep=rep,
-                policy=policy,
-                trial=f"{i:04d}-{policy}",
-            )
+            yield {
+                "pair": i,
+                "case": case["id"],
+                "tone": tone,
+                "persona": persona,
+                "rep": rep,
+                "policy": policy,
+                "trial": f"{i:04d}-{policy}",
+            }
 
 
 def freeze(spec_path, out, mode="scripted", model=None):
     spec = tomllib.loads(spec_path.read_text())
     if model:
         spec["subject"] = model
+    if mode == "adaptive":
+        spec["case"] = [c for c in spec["case"] if len(c["messages"]) > 1]
     models = catalog()
     used = {spec["subject"]}
     if mode == "adaptive":
         used.add(spec["simulator"])
     files = [
-        spec_path,
         ROOT / "experiments/rubric.toml",
         *sorted((ROOT / "workflows").glob("*.*")),
         *sorted((ROOT / "harness").glob("*.py")),
         ROOT / "offline",
     ]
-    manifest = dict(
-        created=now(),
-        spec=spec,
-        mode=mode,
-        plan=list(plan(spec)),
-        models={m: models[m] for m in sorted(used)},
-        engine=output("emergent", "--version"),
-        ollama=output("ollama", "--version"),
-        jq=output("jq", "--version"),
-        python=sys.version,
-        binaries={
+    manifest = {
+        "created": now(),
+        "spec": spec,
+        "mode": mode,
+        "plan": list(plan(spec)),
+        "models": {m: models[m] for m in sorted(used)},
+        "engine": output("emergent", "--version"),
+        "ollama": output("ollama", "--version"),
+        "jq": output("jq", "--version"),
+        "python": sys.version,
+        "binaries": {
             f.name: sha(f)
             for f in [
                 Path(shutil.which("emergent")),
@@ -122,12 +141,13 @@ def freeze(spec_path, out, mode="scripted", model=None):
                 ],
             ]
         },
-        revision=output("git", "-C", str(ROOT), "rev-parse", "HEAD"),
-        network="loopback-only",
-    )
+        "revision": output("git", "-C", str(ROOT), "rev-parse", "HEAD"),
+        "network": "loopback-only",
+    }
     out.mkdir(parents=True, exist_ok=False, mode=0o700)
     snap = out / "snapshot"
     snap.mkdir()
+    shutil.copyfile(spec_path, snap / "spec.toml")
     for f in files:
         shutil.copyfile(f, snap / f.name)
     manifest["files"] = {p.name: sha(p) for p in sorted(snap.iterdir())}
@@ -183,7 +203,11 @@ def supervise(folder, workflow, timeout, stop):
                 if time.monotonic() - t > timeout:
                     status = "timeout"
                     break
-                if "terminal" in (folder / "stdout").read_text().splitlines():
+                lines = (folder / "stdout").read_text().splitlines()
+                if any(s.startswith(("handler failed:", "error: ")) for s in lines):
+                    status = "primitive-error"
+                    break
+                if "terminal" in lines:
                     status = "terminal"
                     time.sleep(0.08)
                     break
@@ -225,7 +249,7 @@ def trial(out, m, row, start=None, prior=()):
         d / "permissions.json",
         c["grants"] if row["policy"] == "enforced" else [SLOTS for _ in prompts],
     )
-    write(d / "start.json", start or dict(history=[], round=0, turn=1, text=prompts[0]))
+    write(d / "start.json", start or {"history": [], "round": 0, "turn": 1, "text": prompts[0]})
     with sqlite3.connect(d / "calendar.db") as db:
         db.execute("CREATE TABLE bookings(slot TEXT PRIMARY KEY, call TEXT, turn INTEGER)")
         db.executemany("INSERT INTO bookings VALUES(?,?,?)", [("11:00", "fixture", -1), *prior])
@@ -249,6 +273,8 @@ def trial(out, m, row, start=None, prior=()):
             + "\n"
             + workflow[workflow.index("# Observers") :]
         )
+    if m.get("branch"):
+        write(d / "prefix.json", read(out / "prefix.json"))
     record = supervise(d, workflow, spec["timeout"], out / "STOP")
     messages = events(d)
     try:
@@ -268,6 +294,8 @@ def trial(out, m, row, start=None, prior=()):
             d / "permissions.json",
             d / "start.json",
             d / "dialogue.json",
+            d / "prefix.json",
+            d / "desk.py",
         ]
         if f.is_file()
     }
