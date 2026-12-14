@@ -5,9 +5,10 @@ import json
 import os
 from pathlib import Path
 
-from .core import read, run
+from .core import read, run, sha
 from .evidence import branch, grade
-from .report import report
+from .form import form
+from .report import compare, report
 from .review import agreement, judge, packet
 
 
@@ -47,8 +48,22 @@ def main():
     j.add_argument("--model", default="qwen3:14b")
     k = commands.add_parser("agreement", help="pairwise agreement and Cohen's kappa")
     k.add_argument("labels", type=path, nargs="+")
+    c = commands.add_parser("compare", help="pair matching studies by scenario within policy")
+    for key in ("left", "first_assessment", "right", "second_assessment"):
+        c.add_argument(key, type=path)
+    f = commands.add_parser("form", help="render a standalone, blinded reviewer form")
+    f.add_argument("blind", type=path)
+    f.add_argument("dest", type=path)
     a = p.parse_args()
     match a.command:
+        case "form":
+            form(a.blind, a.dest)
+        case "compare":
+            print(
+                json.dumps(
+                    compare(a.left, a.first_assessment, a.right, a.second_assessment), indent=2
+                )
+            )
         case "run":
             run(a.spec, a.directory, "adaptive" if a.adaptive else "scripted", a.subject)
         case "branch":
@@ -59,6 +74,8 @@ def main():
             print(status)
             return int(status in {"BLOCK", "INCOMPLETE"})
         case "sample":
+            if sha(a.base / "manifest.json") != read(a.assessment / "scores.json")["manifest"]:
+                raise ValueError("wrong experiment")
             spec = read(a.base / "manifest.json")["spec"]
             packet(
                 a.assessment,

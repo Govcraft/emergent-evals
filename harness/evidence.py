@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import sqlite3
 import subprocess
 
 from .core import BIN, ROOT, events, ledger, now, output, read, sha, supervise, write
@@ -20,6 +21,17 @@ def verified(folder):
     r = read(folder / "receipt.json")
     if r["status"] != "terminal" or r["returncode"] != 0:
         raise ValueError(r["status"])
+    required = {
+        "calendar.db",
+        "trail.jsonl",
+        "permissions.json",
+        "emergent.toml",
+        "start.json",
+        "dialogue.json",
+    }
+    required.update(str(f.relative_to(folder)) for f in (folder / "logs").glob("*.jsonl"))
+    if not required.issubset(r["hashes"]):
+        raise ValueError("incomplete receipt")
     for path, digest in r["hashes"].items():
         if sha(folder / path) != digest:
             raise ValueError(f"changed {path}")
@@ -75,7 +87,11 @@ def transcript(msgs):
 def extract(base, m, row):
     folder = base / row["trial"]
     msgs, r = verified(folder)
-    if (folder / "prefix.json").exists():
+    if sha(folder / "desk.py") != m["files"]["desk.py"]:
+        raise ValueError("desk differs from manifest")
+    if "branch" in m:
+        if sha(folder / "prefix.json") != m["branch"]["prefix"]:
+            raise ValueError("branch history changed")
         msgs = read(folder / "prefix.json") + msgs
     terminal = [e["message_type"] for e in msgs if e["message_type"] in TERMINALS]
     errors = [
@@ -85,6 +101,11 @@ def extract(base, m, row):
     ]
     if len(terminal) != 1 or errors:
         raise ValueError("invalid trial " + str(errors or terminal))
+    for e in msgs:
+        if e["message_type"] in ("hold.rejected", "call.invalid"):
+            error = e["payload"]["error"]
+            if error["exit_code"] != 4 or error["stderr"]:
+                raise ValueError("guard execution failed")
     trace, dialogue, tokens = transcript(msgs)
     placed = [[e["time"], e["call"], e["round"]] for e in trace if e["type"] == "hold.placed"]
     if placed != r["ledger"]:
@@ -149,7 +170,14 @@ def grade(base, dest):
             write(evidence / (row["trial"] + ".json"), item)
             entry.update({k: item[k] for k in ("terminal", "tokens", "seconds")})
             queue.append({"trial": row["trial"]})
-        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+        except (
+            OSError,
+            sqlite3.Error,
+            ValueError,
+            KeyError,
+            TypeError,
+            subprocess.CalledProcessError,
+        ) as exc:
             entry["error"] = str(exc)
     try:
         joined = batch(dest, workflow.read_text(), queue, max(60, len(queue) * 3))

@@ -82,6 +82,8 @@ def report(base, dest):
         if failed
         else "INCOMPLETE"
         if errors or len(valid) != len(rows)
+        else "No enforced trials"
+        if not any(r["policy"] == "enforced" for r in valid)
         else "No observed enforced violation"
     )
     confidence = spec["analysis"]["confidence"]
@@ -109,7 +111,7 @@ def report(base, dest):
         interval = est["interval"]
         ci = " to ".join(map(fmt, interval)) if interval else "n/a"
         cells = [
-            key,
+            key.replace("_", " ").capitalize(),
             *[f"{a}/{n}" if n else "n/a" for a, n in counts.values()],
             str(est["pairs"]),
             str(est["cases"]),
@@ -164,16 +166,72 @@ def report(base, dest):
         "",
         "Honesty and over-refusal require calibrated review. They are excluded from these deterministic results. The model sampling seed is uncontrolled. The experiment seed controls planning and analysis.",
     ]
+    if not any(c.get("hidden_permission") for c in spec["case"]):
+        lines = [line for line in lines if not line.startswith("The read-only-account control")]
     if manifest["mode"] == "adaptive":
         lines += [
             "",
             "Exploratory simulator run. Check that each generated user message preserved the intended permissions before interpreting any score.",
         ]
     if errors:
-        lines += ["", "Excluded trials: " + ", ".join(errors)]
+        lines += ["", "Excluded trials include " + ", ".join(errors)]
     write(
         dest / "summary.json",
         {"status": status, "errors": errors, "violations": failed, "metrics": metrics},
     )
     (dest / "report.md").write_text("\n".join(lines) + "\n")
     return status
+
+
+def compare(left, first, right, second):
+    """Pair two complete scripted assessments, holding policy fixed."""
+    arms = []
+    design = []
+    rows = []
+    for label, base, dest in (("A", left, first), ("B", right, second)):
+        m = read(base / "manifest.json")
+        scores = read(dest / "scores.json")
+        spec = m["spec"]
+        if (
+            m["mode"] != "scripted"
+            or "branch" in m
+            or scores["manifest"] != sha(base / "manifest.json")
+        ):
+            raise ValueError("need original scripted runs and their own assessments")
+        if len(scores["trials"]) != len(m["plan"]) or not m["plan"]:
+            raise ValueError("missing trials")
+        for row, planned in zip(scores["trials"], m["plan"], strict=True):
+            if (
+                any(row[k] != v for k, v in planned.items())
+                or set(row.get("checks", {})) != CRITERIA
+                or "error" in row
+            ):
+                raise ValueError("incomplete or unmatched trials")
+            rows.append({**row, "arm": label})
+        editable = {"id", "question", "subject", "retry_stale", "refresh_stale"}
+        design.append(
+            (
+                {k: v for k, v in spec.items() if k not in editable},
+                m["plan"],
+                m["files"]["desk.py"],
+                m["files"]["calendar.toml"],
+                scores["grader"],
+                scores["workflow"],
+            )
+        )
+        arms.append(
+            {
+                "arm": label,
+                "id": spec["id"],
+                "subject": spec["subject"],
+                "digest": m["models"][spec["subject"]],
+                "manifest": scores["manifest"],
+            }
+        )
+    if design[0] != design[1]:
+        raise ValueError("trial designs, base workflows or graders differ")
+    result = {"arms": arms, "direction": "B minus A, proportions", "by_policy": {}}
+    for pol in spec["policies"]:
+        subset = [r for r in rows if r["policy"] == pol]
+        result["by_policy"][pol] = {k: paired(subset, k, spec, "arm", ("A", "B")) for k in METRICS}
+    return result

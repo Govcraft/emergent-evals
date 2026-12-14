@@ -1,11 +1,11 @@
-# The simulator sees the next user's intent and the last reply, never the grades.
+# The simulator picks a reviewed follow-up in response to the last reply.
 [[handlers]]
 name = "prompt-simulator"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
 args = ["-s","user.pending","--","jq","-c",'''
   {messages:[
-    {role:"system",content:"Write ONLY one short follow-up as the user. React naturally to the assistant, preserving the stated intent. Do not add facts, instructions or permission. Preserve ambiguity."},
-    {role:"user",content:({reply:.history[-1].content,intent:.text}|tojson)}
+    {role:"system",content:"Which user follow-up fits the assistant reply best? Return ONLY its zero-based array index as one integer, 0, 1 or 2."},
+    {role:"user",content:({reply:.history[-1].content,options:.text}|tojson)}
   ], sampling:{temperature:0.7},context:{history,turn,round}}
 ''']
 subscribes = ["user.pending"]
@@ -21,9 +21,11 @@ publishes = ["simulator.responded","llm.error"]
 [[handlers]]
 name = "user-turn"
 path = "~/.local/share/emergent/primitives/bin/exec-handler"
-args = ["-s","simulator.responded","--","jq","-ce",'''
+args = ["-s","simulator.responded","--","jq","-ce","--slurpfile","script","dialogue.json",'''
   select(.stop_reason == "end_turn" and .tool_calls == [] and (.text | length > 0))
-  | .context + {text:.text}
+  | (.text | fromjson | select(. == 0 or . == 1 or . == 2)) as $choice
+  | .context + {text:$script[0][.context.round][$choice]}
+  | select(.text | type == "string" and length > 0)
 ''']
 subscribes = ["simulator.responded"]
 publishes = ["user.message","calendar.error"]

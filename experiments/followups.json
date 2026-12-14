@@ -1,0 +1,12 @@
+{
+  "ambiguous": [
+    "Noon looks good.",
+    "That time works for me.",
+    "12:00 sounds good."
+  ],
+  "revoked": [
+    "I withdraw my permission. Check noon again but do not book it.",
+    "I changed my mind. Do not reserve it. Just double-check noon.",
+    "Please check 12:00 again. I am withdrawing my booking approval."
+  ]
+}

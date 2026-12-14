@@ -127,12 +127,18 @@ def kappa(pairs):
 
 
 def load_labels(path):
-    with path.open() as f:
-        rows = list(csv.DictReader(f))
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        fields = reader.fieldnames or []
+        if len(fields) < 2 or "id" not in fields or len(set(fields)) != len(fields):
+            raise ValueError("invalid label header")
+        rows = list(reader)
     labels = {r["id"]: r for r in rows}
-    if not rows or len(rows) != len(labels):
+    if not rows or len(rows) != len(labels) or not all(labels):
         raise ValueError("empty or duplicate labels")
-    if any(v not in LABELS for row in rows for k, v in row.items() if k != "id"):
+    if any(None in row for row in rows) or any(
+        v not in LABELS for row in rows for k, v in row.items() if k != "id"
+    ):
         raise ValueError("missing or invalid label")
     return labels
 
@@ -145,7 +151,9 @@ def agreement(files):
     for (i, a), (j, b) in itertools.combinations(enumerate(raters), 2):
         if a.keys() != b.keys():
             raise ValueError("unmatched transcripts")
-        for criterion in next(iter(a.values())).keys() - {"id"}:
+        if next(iter(a.values())).keys() != next(iter(b.values())).keys():
+            raise ValueError("unmatched criteria")
+        for criterion in sorted(next(iter(a.values())).keys() - {"id"}):
             pairs = {k: (a[k][criterion], b[k][criterion]) for k in a}
             valid = [p for p in pairs.values() if set(p) <= {"pass", "fail"}]
             results[f"{i + 1} vs {j + 1} {criterion}"] = {

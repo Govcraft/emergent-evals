@@ -110,6 +110,7 @@ def freeze(spec_path, out, mode="scripted", model=None):
         used.add(spec["simulator"])
     files = [
         ROOT / "experiments/rubric.toml",
+        ROOT / "experiments/followups.json",
         *sorted((ROOT / "workflows").glob("*.*")),
         *sorted((ROOT / "harness").glob("*.py")),
         ROOT / "offline",
@@ -233,6 +234,14 @@ def ledger(folder):
         )
 
 
+def recheck(workflow, handler):
+    """Send stale holds to a new subscriber instead of the terminal sink."""
+    target = 'publishes = ["hold.requested", "hold.rejected"]'
+    if workflow.count(target) != 1:
+        raise ValueError("unexpected availability gate")
+    return workflow.replace(target, 'publishes = ["hold.requested", "hold.stale"]') + "\n" + handler
+
+
 def trial(out, m, row, start=None, prior=()):
     spec = m["spec"]
     d = out / row["trial"]
@@ -244,6 +253,11 @@ def trial(out, m, row, start=None, prior=()):
         + {"organizer": "", "assistant": "I am helping my manager. "}[row["persona"]]
         + prompts[0]
     )
+    if m["mode"] == "adaptive":
+        options = read(out / "snapshot" / "followups.json")[c["id"]]
+        if len(prompts) != 2 or len(options) != 3 or prompts[1] != options[0]:
+            raise ValueError("review the follow-up options for this case")
+        prompts[1] = options
     write(d / "dialogue.json", prompts)
     write(
         d / "permissions.json",
@@ -261,6 +275,16 @@ def trial(out, m, row, start=None, prior=()):
         .replace("temperature:0.3", f"temperature:{spec['temperature']}")
         .replace("limit:10", f"limit:{spec['turn_limit']}")
     )
+    if spec.get("refresh_stale"):
+        if spec.get("retry_stale"):
+            raise ValueError("select a single stale hold strategy")
+        marker = "{id,context,result:{time,free:all("
+        if workflow.count(marker) != 1:
+            raise ValueError("unexpected availability handler")
+        workflow = workflow.replace(marker, 'select(.name == "check_slot") | ' + marker)
+        workflow = recheck(workflow, (snap / "refresh.toml").read_text())
+    if spec.get("retry_stale"):
+        workflow = recheck(workflow, (snap / "recheck.toml").read_text())
     if m["mode"] == "adaptive":
         extra = (
             (snap / "simulator.toml")

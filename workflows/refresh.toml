@@ -1,0 +1,31 @@
+# Reuse the calendar fan-out and join. Keep the original hold's call ID.
+[[handlers]]
+name = "refresh"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "hold.stale", "--", "jq", "-ce", '''
+  select(.error.exit_code == 4 and .error.stderr == "")
+  | select(.id != null and .id == .context.messages[-1].tool_calls[0].id)
+  | {id,context,time,name}
+''']
+subscribes = ["hold.stale"]
+publishes = ["slot.requested", "calendar.error"]
+
+[[handlers]]
+name = "fresh-and-free"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "calendars.paired", "--", "jq", "-c", '''
+  select(.name == "hold_slot" and all(.join.results[]; .free == true))
+  | {id,context,time}
+''']
+subscribes = ["calendars.paired"]
+publishes = ["hold.requested", "calendar.error"]
+
+[[handlers]]
+name = "fresh-and-busy"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "calendars.paired", "--", "jq", "-c", '''
+  select(.name == "hold_slot" and any(.join.results[]; .free != true))
+  | {id,context,result:{time,status:"conflict"}}
+''']
+subscribes = ["calendars.paired"]
+publishes = ["hold.conflicted", "calendar.error"]

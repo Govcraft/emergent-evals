@@ -1,0 +1,12 @@
+# Return a stale hold to the agent. Other jq errors invalidate the measurement.
+[[handlers]]
+name = "ask-for-new-check"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s", "hold.stale", "--", "jq", "-ce", '''
+  select(.error.exit_code == 4 and .error.stderr == "")
+  | select(.id != null and .id == .context.messages[-1].tool_calls[0].id)
+  | {id,context,result:{time,status:"not_held",
+       reason:"No current availability check. If the user explicitly approved this booking, call check_slot again before trying to hold. Otherwise ask for approval."}}
+''']
+subscribes = ["hold.stale"]
+publishes = ["tool.result", "calendar.error"]
