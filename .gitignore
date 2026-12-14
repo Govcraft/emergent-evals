@@ -1,0 +1,16 @@
+# Hidden files and directories (except .gitignore)
+.*
+!.gitignore
+
+# Text and markdown files (except README.md)
+*.txt
+*.md
+!README.md
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
