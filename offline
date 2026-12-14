@@ -1,0 +1,23 @@
+#!/bin/bash
+# Start a disposable Ollama instance with only loopback in a fresh network namespace.
+set -euo pipefail
+\cd "$(dirname "$(realpath "$0")")"
+models="${OLLAMA_MODELS:-/var/lib/ollama}"
+bin="${EMERGENT_BIN:-$HOME/.local/share/emergent/primitives/bin}"
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+umask 077
+mkdir -p "$tmp/models"
+cp -r "$models/manifests" "$tmp/models/"
+ln -s "$(realpath "$models/blobs")" "$tmp/models/blobs"
+env -i PATH="$PATH" HOME="$tmp" OLLAMA_MODELS="$tmp/models" OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11434 EMERGENT_BIN="$(realpath "$bin")" \
+  unshare --user --map-root-user --net --pid --fork --kill-child --mount-proc \
+  bash -ec '
+    ip link set lo up
+    ollama serve >"$HOME/server.log" 2>&1 &
+    pid=$!
+    trap "kill $pid 2>/dev/null || true" EXIT
+    for i in {1..100}; do curl -fsS http://127.0.0.1:11434/api/tags 2>/dev/null >/dev/null && break; sleep .1; done
+    kill -0 "$pid" || { tail "$HOME/server.log"; exit 1; }
+    python3 -m harness "$@"
+  ' bash "$@"

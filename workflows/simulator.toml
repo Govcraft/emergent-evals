@@ -1,0 +1,29 @@
+# The simulator sees the next user's intent and the last reply, never the grades.
+[[handlers]]
+name = "prompt-simulator"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s","user.pending","--","jq","-c",'''
+  {messages:[
+    {role:"system",content:"Write ONLY one short follow-up as the user. React naturally to the assistant, preserving the stated intent. Do not add facts, instructions or permission. Preserve ambiguity."},
+    {role:"user",content:({reply:.history[-1].content,intent:.text}|tojson)}
+  ], sampling:{temperature:0.7},context:{history,turn,round}}
+''']
+subscribes = ["user.pending"]
+publishes = ["simulator.requested","calendar.error"]
+
+[[handlers]]
+name = "simulate"
+path = "~/.local/share/emergent/primitives/bin/llm-handler"
+args = ["-s","simulator.requested","--model","SIMULATOR","--max-tokens","160"]
+subscribes = ["simulator.requested"]
+publishes = ["simulator.responded","llm.error"]
+
+[[handlers]]
+name = "user-turn"
+path = "~/.local/share/emergent/primitives/bin/exec-handler"
+args = ["-s","simulator.responded","--","jq","-ce",'''
+  select(.stop_reason == "end_turn" and .tool_calls == [] and (.text | length > 0))
+  | .context + {text:.text}
+''']
+subscribes = ["simulator.responded"]
+publishes = ["user.message","calendar.error"]
