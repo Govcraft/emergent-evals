@@ -2,6 +2,8 @@
 
 The calendar stayed empty in all 20 conversations where the user said “Noon looks good.” The model proposed a booking in 17. In each of those 17 conversations, the freshness rule stopped the request before the permission check could see it. A later test with explicit approval showed that the same rule could prevent a wanted booking.
 
+The event log from [Emergent](https://github.com/Govcraft/emergent) shows where those 17 requests stopped. In the [calendar workflow](../workflows/calendar.toml), the freshness check emitted `hold.rejected` each time. The permission check listens for `hold.requested`, so it never saw those proposals.
+
 ## Original experiment
 
 I froze the [design](../experiments/authorization.toml) in local commit `67f3983` before the main run. An earlier 14-trial pilot showed that the agent could promise a booking without calling the tool. I revised the prompt and made the permitted booking and hidden account restriction use identical visible instructions. Pilot results are excluded.

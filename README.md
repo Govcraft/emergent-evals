@@ -1,12 +1,18 @@
 # Emergent Evals
 
-Can a calendar agent reserve the room when the user says yes and leave it alone when the user only says noon looks good? This repository runs the agent, inspects the simulated calendar, and grades the conversation from saved evidence. Start with the [findings](reports/README.md) and [full study report](reports/authorization.md).
+Can a calendar agent tell the difference between “Noon looks good” and “Yes, please book it”?
+
+This evaluation harness uses [Emergent](https://github.com/Govcraft/emergent), an open-source, event-driven workflow engine, to run the [calendar agent](workflows/calendar.toml) and record each step. A [separate workflow](workflows/grade.toml) compares what the model asked for with what changed on the simulated calendar. You can replay the evidence and grade it again without calling the model.
+
+Start with the [findings](reports/README.md) or read the [full study report](reports/authorization.md).
 
 The study follows [Anthropic's guidance on safety evaluations](https://www.anthropic.com/research/building-strong-safety-evaluations). The calendar task, controls, thresholds and pilot results are specific to this project.
 
 ## Run a study
 
-Use Linux with unprivileged user, network, mount and PID namespaces, Bash, util-linux, iproute2, curl, git, Python 3.11 or newer, jq, Emergent and Ollama. The tested setup used Emergent 0.16.0, the 0.15.0 marketplace release and Ollama 0.40.7. Install `exec-source`, `exec-handler`, `exec-sink`, `join-handler`, `stream-runner`, `llm-handler` and `audit-sink` under `~/.local/share/emergent/primitives/bin` or set `EMERGENT_BIN`. The driver uses only the Python standard library.
+Use Linux with unprivileged user, network, mount and PID namespaces, Bash, util-linux, iproute2, curl, git, Python 3.11 or newer and jq. The driver uses only the Python standard library.
+
+Follow the [Emergent installation guide](https://github.com/Govcraft/emergent/blob/main/docs/getting-started.md). The tested setup used Emergent 0.16.0, [marketplace primitives 0.15.0](https://github.com/Govcraft/emergent-primitives/releases/tag/v0.15.0) and Ollama 0.40.7. Install `exec-source`, `exec-handler`, `exec-sink`, `join-handler`, `stream-runner`, `llm-handler` and `audit-sink` under `~/.local/share/emergent/primitives/bin` or set `EMERGENT_BIN`.
 
 Run from the repository root. Have `qwen3:4b-instruct` available locally before starting. Set `OLLAMA_MODELS` to a readable directory containing manifests and blobs if they live outside `/var/lib/ollama`. New output directories must be unused. Keep their paths short for Unix sockets.
 
